@@ -402,7 +402,7 @@ OrionLib:MakeNotification({
 
 -- configs
 
-local playersaimbot = {} -- Tabela Lua padrão para jogadores (Variável renomeada para evitar conflito)
+local playersaimbot = {} -- Tabela Lua padrão para jogadores
 
 -- Serviços Roblox Core
 local Players = game:GetService("Players")
@@ -415,44 +415,67 @@ local FovCircle = nil -- Objeto para desenhar o círculo FOV
 local AimbotActive = false -- Flag interna para controlar a thread do Aimbot (liga/desliga o loop)
 local AimbotThread = nil -- Variável para armazenar a thread
 local IsAimbotKeyHeld = false -- CRÍTICO: Flag interna para o estado do Keybind (Corrige o bug de leitura)
--- Variáveis de Zoom da Câmera Removidas (SavedCameraDistance, SavedCameraMinDistance)
 
---Aimbot
+-- Aimbot UI Setup (Assumindo que 'Window' e 'OrionLib' já estão definidos)
+-- Se você estiver executando este código como um arquivo separado, certifique-se de que a biblioteca Orion
+-- e a variável 'Window' estejam configuradas antes desta seção.
 
 local Aimbotab = Window:MakeTab({
-	Name = "🔫Aimbot",
-	Icon = "",
-	PremiumOnly = false
+    Name = "🔫Aimbot",
+    Icon = "",
+    PremiumOnly = false
 })
 
 local AimbotSection = Aimbotab:AddSection({
-	Name = "Configurações de Aimbot"
+    Name = "Configurações de Aimbot"
 })
 
--- Funções de Core Logic (movidas para cima para uso no Aimbot Thread)
+-- Funções de Core Logic
+-- Função auxiliar para obter a parte alvo, tratando R6/R15
+local function GetTargetPart(Character, TargetName)
+    if not Character then return nil end
+    
+    -- Tratamento para a opção 'Torso (R6/R15)'
+    if TargetName == "Torso (R6/R15)" then
+        -- Tenta UpperTorso (R15), se falhar, tenta Torso (R6)
+        return Character:FindFirstChild("UpperTorso") or Character:FindFirstChild("Torso")
+    end
+    
+    -- Para Head, HumanoidRootPart ou outras partes específicas
+    return Character:FindFirstChild(TargetName)
+end
+
 -- Encontra o alvo mais próximo que está dentro do FOV, distância e passa no Team Check
 local function FindTarget()
     if not LocalPlayer or not LocalPlayer.Character or not Camera then return nil end
     
-    local BestTarget = nil
-    local BestDistance = math.huge -- AGORA PRIORIZA A MENOR DISTÂNCIA FÍSICA
+    local BestTargetPart = nil
+    local BestDistance = math.huge 
     local MaxDistance = OrionLib.Flags["Aimbot_DistanciaMaxima"].Value
     local FovRadius = OrionLib.Flags["Aimbot_TamanhoFOV"].Value
+    -- PEGA A PARTE ALVO SELECIONADA (Head, Torso (R6/R15), HumanoidRootPart)
+    local TargetPartName = OrionLib.Flags["Aimbot_ParteAlvo"].Value or "Head" 
     
     local ViewportSize = Camera.ViewportSize
     local CenterX = ViewportSize.X / 2
     local CenterY = ViewportSize.Y / 2
 
     for _, Player in ipairs(Players:GetPlayers()) do
-        if Player ~= LocalPlayer and Player.Character and Player.Character:FindFirstChild("Head") and Player.Character.PrimaryPart then
+        -- 1. Checks básicos
+        if Player ~= LocalPlayer and Player.Character and Player.Character.PrimaryPart then
+            
+            -- Pega a parte alvo com tratamento R6/R15
+            local TargetPart = GetTargetPart(Player.Character, TargetPartName)
+
+            if not TargetPart then continue end -- Ignora se a parte alvo não existir no rig
             
             -- Team Check
             if OrionLib.Flags["Aimbot_TeamCheck"].Value and Player.TeamColor == LocalPlayer.TeamColor then
                 continue
             end
             
-            local Head = Player.Character.Head
-            local Distance = (LocalPlayer.Character.PrimaryPart.Position - Head.Position).Magnitude
+            local TargetPosition = TargetPart.Position
+            local Distance = (LocalPlayer.Character.PrimaryPart.Position - TargetPosition).Magnitude
             
             -- Max Distance Check
             if Distance > MaxDistance then
@@ -460,7 +483,7 @@ local function FindTarget()
             end
             
             -- FOV Check
-            local WorldPoint, OnScreen = Camera:WorldToScreenPoint(Head.Position)
+            local WorldPoint, OnScreen = Camera:WorldToScreenPoint(TargetPosition)
             if OnScreen then
                 local ScreenPos = Vector2.new(WorldPoint.X, WorldPoint.Y)
                 local FOV_Distance = (Vector2.new(CenterX, CenterY) - ScreenPos).Magnitude
@@ -468,13 +491,13 @@ local function FindTarget()
                 -- Se estiver dentro do FOV E for mais perto que o alvo atual (PRIORIDADE)
                 if FOV_Distance <= FovRadius and Distance < BestDistance then
                     BestDistance = Distance
-                    BestTarget = Head
+                    BestTargetPart = TargetPart
                 end
             end
         end
     end
     
-    return BestTarget
+    return BestTargetPart
 end
 
 -- Vira a câmera de forma suave para o alvo
@@ -487,14 +510,11 @@ local function SmoothLookAt(TargetPosition)
     
     -- Se há um alvo, miramos nele.
     if TargetPosition then
-        -- CRUCIAL: O script de câmera nativo lida com a POSIÇÃO, nós apenas injetamos a ROTAÇÃO.
         local TargetCFrame = CFrame.new(CurrentCFrame.Position, TargetPosition)
         
         -- Aplica o smoothing SÓ na rotação (Lerp)
         Camera.CFrame = CurrentCFrame:Lerp(TargetCFrame, RotationLerpFactor)
     end
-    -- Se não houver alvo, o script de câmera nativo mantém a rotação e a posição,
-    -- o que resolve o problema de "ficar para trás" sem alvo.
 end
 
 -- Função para iniciar a thread de Aimbot
@@ -515,115 +535,123 @@ end
 
 -- 1. Checkbox Ativar/Desativar Aimbot
 AimbotSection:AddToggle({
-	Name = "Ativar Aimbot",
-	Default = false, -- Inicia desligado
-	Save = true,
-	Flag = "Aimbot_Ativo",
-	Callback = function(Value)
+    Name = "Ativar Aimbot",
+    Default = false, -- Inicia desligado
+    Save = true,
+    Flag = "Aimbot_Ativo",
+    Callback = function(Value)
         AimbotActive = Value -- Atualiza a flag de controle do loop
-		print("Aimbot Ativo: " .. tostring(Value))
+        print("Aimbot Ativo: " .. tostring(Value))
         if Value then
             StartAimbotThread() -- Inicia o loop se ativado
         end
-        -- O loop para automaticamente quando AimbotActive se torna false
-	end 
+    end 
 })
 
 -- 2. Keybind para Ativar (SEGURANDO)
 AimbotSection:AddBind({
-	Name = "Keybind de Ativação",
-	Default = Enum.KeyCode.E, -- Tecla 'E' padrão
-	Hold = true, -- CRÍTICO: Faz o bind funcionar apenas enquanto a tecla estiver SEGURADA (Para salvar no config)
-	Save = true,
-	Flag = "Aimbot_Keybind",
-	Callback = function(isHolding)
+    Name = "Keybind de Ativação",
+    Default = Enum.KeyCode.E, -- Tecla 'E' padrão
+    Hold = true, -- CRÍTICO: Faz o bind funcionar apenas enquanto a tecla estiver SEGURADA (Para salvar no config)
+    Save = true,
+    Flag = "Aimbot_Keybind",
+    Callback = function(isHolding)
         IsAimbotKeyHeld = isHolding -- USA O CALLBACK PARA ATUALIZar A FLAG INTERNA (CORREÇÃO)
-		print("Keybind Pressionado (HOLD): " .. tostring(isHolding))
-        
-        -- Câmera/Zoom Logic removida para maior estabilidade
-        
-	end 
+        print("Keybind Pressionado (HOLD): " .. tostring(isHolding))
+    end 
 })
 
--- 3. Checkbox Desenhar FOV
+-- 3. Dropdown para Parte Alvo (NOVA FUNÇÃO PARA R6/R15)
+AimbotSection:AddDropdown({
+    Name = "Parte Alvo (R6/R15)",
+    Default = "Head", -- Valor inicial
+    Options = {"Head", "Torso (R6/R15)", "HumanoidRootPart"},
+    Save = true,
+    Flag = "Aimbot_ParteAlvo",
+    Callback = function(Value)
+        print("Parte Alvo selecionada: " .. Value)
+    end
+})
+
+-- 4. Checkbox Desenhar FOV
 AimbotSection:AddToggle({
-	Name = "Desenhar FOV",
-	Default = false, -- Inicia desligado
-	Save = true,
-	Flag = "Aimbot_DesenharFOV",
-	Callback = function(Value)
-		print("Desenhar FOV: " .. tostring(Value))
-	end 
+    Name = "Desenhar FOV",
+    Default = false, -- Inicia desligado
+    Save = true,
+    Flag = "Aimbot_DesenharFOV",
+    Callback = function(Value)
+        print("Desenhar FOV: " .. tostring(Value))
+    end 
 })
 
--- 4. Slider Tamanho do FOV
+-- 5. Slider Tamanho do FOV
 AimbotSection:AddSlider({
-	Name = "Tamanho do FOV (Pixels)",
-	Min = 50,
-	Max = 1000,
-	Default = 150, -- Valor inicial 150
-	Color = Color3.fromRGB(119, 18, 169),
-	Increment = 1,
-	ValueName = "px",
-	Save = true,
-	Flag = "Aimbot_TamanhoFOV",
-	Callback = function(Value)
-		print("FOV Size: " .. Value)
-	end 
+    Name = "Tamanho do FOV (Pixels)",
+    Min = 50,
+    Max = 1000,
+    Default = 150, -- Valor inicial 150
+    Color = Color3.fromRGB(119, 18, 169),
+    Increment = 1,
+    ValueName = "px",
+    Save = true,
+    Flag = "Aimbot_TamanhoFOV",
+    Callback = function(Value)
+        print("FOV Size: " .. Value)
+    end 
 })
 
--- 5. Slider Smoothing (0 a 1)
+-- 6. Slider Smoothing (0 a 1)
 AimbotSection:AddSlider({
-	Name = "Smoothing (Força do Puxão)",
-	Min = 0.0,
-	Max = 1.0,
-	Default = 0.5, -- Valor inicial 0.5
-	Color = Color3.fromRGB(119, 18, 169),
-	Increment = 0.1, -- Mudar de 0.1 em 0.1
-	ValueName = "",
-	Save = true,
-	Flag = "Aimbot_Smoothing",
-	Callback = function(Value)
-		print("Smoothing: " .. Value)
-	end 
+    Name = "Smoothing (Força do Puxão)",
+    Min = 0.0,
+    Max = 1.0,
+    Default = 0.5, -- Valor inicial 0.5
+    Color = Color3.fromRGB(119, 18, 169),
+    Increment = 0.1, -- Mudar de 0.1 em 0.1
+    ValueName = "",
+    Save = true,
+    Flag = "Aimbot_Smoothing",
+    Callback = function(Value)
+        print("Smoothing: " .. Value)
+    end 
 })
 
--- 6. Slider Distância Máxima
+-- 7. Slider Distância Máxima
 AimbotSection:AddSlider({
-	Name = "Distância Máxima (Metros)",
-	Min = 10,
-	Max = 1000,
-	Default = 200, -- Valor inicial 200
-	Color = Color3.fromRGB(119, 18, 169),
-	Increment = 1,
-	ValueName = "m",
-	Save = true,
-	Flag = "Aimbot_DistanciaMaxima",
-	Callback = function(Value)
-		print("Max Distance: " .. Value)
-	end 
+    Name = "Distância Máxima (Metros)",
+    Min = 10,
+    Max = 1000,
+    Default = 200, -- Valor inicial 200
+    Color = Color3.fromRGB(119, 18, 169),
+    Increment = 1,
+    ValueName = "m",
+    Save = true,
+    Flag = "Aimbot_DistanciaMaxima",
+    Callback = function(Value)
+        print("Max Distance: " .. Value)
+    end 
 })
 
--- 7. Checkbox Team Check
+-- 8. Checkbox Team Check
 AimbotSection:AddToggle({
-	Name = "Ignorar Time (Team Check)",
-	Default = false, -- Inicia desligado
-	Save = true,
-	Flag = "Aimbot_TeamCheck",
-	Callback = function(Value)
-		print("Team Check Ativo: " .. tostring(Value))
-	end 
+    Name = "Ignorar Time (Team Check)",
+    Default = false, -- Inicia desligado
+    Save = true,
+    Flag = "Aimbot_TeamCheck",
+    Callback = function(Value)
+        print("Team Check Ativo: " .. tostring(Value))
+    end 
 })
 
--- 8. Colorpicker Cor do FOV
+-- 9. Colorpicker Cor do FOV
 AimbotSection:AddColorpicker({
-	Name = "Cor do FOV",
-	Default = Color3.new(1, 1, 1),
-	Save = true,
-	Flag = "Aimbot_CorFOV",
-	Callback = function(Value)
-		print("Cor do FOV: " .. tostring(Value))
-	end	
+    Name = "Cor do FOV",
+    Default = Color3.new(1, 1, 1),
+    Save = true,
+    Flag = "Aimbot_CorFOV",
+    Callback = function(Value)
+        print("Cor do FOV: " .. tostring(Value))
+    end 
 })
 
 -- Funções de Core Logic ---------------------------------------------------------------------------------------------------------------------------------
@@ -654,7 +682,6 @@ RunService.RenderStepped:Connect(function()
     if not LocalPlayer or not Camera then return end
     
     -- Lógica de Desenho do FOV
-    -- CORREÇÃO: Remove a chamada .IsA() que estava gerando o erro de "missing method"
     if FovCircle then
         local ShouldDraw = OrionLib.Flags["Aimbot_DesenharFOV"].Value
         local ViewportSize = Camera.ViewportSize
