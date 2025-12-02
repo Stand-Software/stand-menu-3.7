@@ -1,6 +1,6 @@
 local OrionLib = loadstring(game:HttpGet(('https://raw.githubusercontent.com/jensonhirst/Orion/main/source')))()
 
-local Window = OrionLib:MakeWindow({Name = "💎Stand Menu V3.75", HidePremium = false, SaveConfig = true, ConfigFolder = "OrionTest"})
+local Window = OrionLib:MakeWindow({Name = "System MenO0s", HidePremium = false, SaveConfig = true, ConfigFolder = "OrionTest"})
 
 -- Variáveis de controle
 local flyEnabled = false
@@ -402,23 +402,22 @@ OrionLib:MakeNotification({
 
 -- configs
 
-local playersaimbot = {} -- Tabela Lua padrão para jogadores
+local aimbotPlayersConfig = {} -- Tabela Lua padrão para jogadores (Variável renomeada para ser mais descritiva)
 
 -- Serviços Roblox Core
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
+-- A variável Camera e LocalPlayer serão atualizadas dentro dos loops para garantir que não fiquem obsoletas.
 local Camera = game:GetService("Workspace").CurrentCamera
+local LocalPlayer = Players.LocalPlayer
 
 -- Variáveis Core
-local LocalPlayer = Players.LocalPlayer
 local FovCircle = nil -- Objeto para desenhar o círculo FOV
 local AimbotActive = false -- Flag interna para controlar a thread do Aimbot (liga/desliga o loop)
 local AimbotThread = nil -- Variável para armazenar a thread
 local IsAimbotKeyHeld = false -- CRÍTICO: Flag interna para o estado do Keybind (Corrige o bug de leitura)
 
--- Aimbot UI Setup (Assumindo que 'Window' e 'OrionLib' já estão definidos)
--- Se você estiver executando este código como um arquivo separado, certifique-se de que a biblioteca Orion
--- e a variável 'Window' estejam configuradas antes desta seção.
+--Aimbot
 
 local Aimbotab = Window:MakeTab({
     Name = "🔫Aimbot",
@@ -430,52 +429,31 @@ local AimbotSection = Aimbotab:AddSection({
     Name = "Configurações de Aimbot"
 })
 
--- Funções de Core Logic
--- Função auxiliar para obter a parte alvo, tratando R6/R15
-local function GetTargetPart(Character, TargetName)
-    if not Character then return nil end
-    
-    -- Tratamento para a opção 'Torso (R6/R15)'
-    if TargetName == "Torso (R6/R15)" then
-        -- Tenta UpperTorso (R15), se falhar, tenta Torso (R6)
-        return Character:FindFirstChild("UpperTorso") or Character:FindFirstChild("Torso")
-    end
-    
-    -- Para Head, HumanoidRootPart ou outras partes específicas
-    return Character:FindFirstChild(TargetName)
-end
-
+-- Funções de Core Logic (movidas para cima para uso no Aimbot Thread)
 -- Encontra o alvo mais próximo que está dentro do FOV, distância e passa no Team Check
 local function FindTarget()
-    if not LocalPlayer or not LocalPlayer.Character or not Camera then return nil end
+    -- CRÍTICO: Checa se LocalPlayer e Character estão válidos.
+    if not LocalPlayer or not LocalPlayer.Character or not Camera or not LocalPlayer.Character.PrimaryPart then return nil end
     
-    local BestTargetPart = nil
-    local BestDistance = math.huge 
+    local BestTarget = nil
+    local BestDistance = math.huge -- AGORA PRIORIZA A MENOR DISTÂNCIA FÍSICA
     local MaxDistance = OrionLib.Flags["Aimbot_DistanciaMaxima"].Value
     local FovRadius = OrionLib.Flags["Aimbot_TamanhoFOV"].Value
-    -- PEGA A PARTE ALVO SELECIONADA (Head, Torso (R6/R15), HumanoidRootPart)
-    local TargetPartName = OrionLib.Flags["Aimbot_ParteAlvo"].Value or "Head" 
     
     local ViewportSize = Camera.ViewportSize
     local CenterX = ViewportSize.X / 2
     local CenterY = ViewportSize.Y / 2
 
     for _, Player in ipairs(Players:GetPlayers()) do
-        -- 1. Checks básicos
-        if Player ~= LocalPlayer and Player.Character and Player.Character.PrimaryPart then
-            
-            -- Pega a parte alvo com tratamento R6/R15
-            local TargetPart = GetTargetPart(Player.Character, TargetPartName)
-
-            if not TargetPart then continue end -- Ignora se a parte alvo não existir no rig
+        if Player ~= LocalPlayer and Player.Character and Player.Character:FindFirstChild("Head") and Player.Character.PrimaryPart then
             
             -- Team Check
             if OrionLib.Flags["Aimbot_TeamCheck"].Value and Player.TeamColor == LocalPlayer.TeamColor then
                 continue
             end
             
-            local TargetPosition = TargetPart.Position
-            local Distance = (LocalPlayer.Character.PrimaryPart.Position - TargetPosition).Magnitude
+            local Head = Player.Character.Head
+            local Distance = (LocalPlayer.Character.PrimaryPart.Position - Head.Position).Magnitude
             
             -- Max Distance Check
             if Distance > MaxDistance then
@@ -483,7 +461,7 @@ local function FindTarget()
             end
             
             -- FOV Check
-            local WorldPoint, OnScreen = Camera:WorldToScreenPoint(TargetPosition)
+            local WorldPoint, OnScreen = Camera:WorldToScreenPoint(Head.Position)
             if OnScreen then
                 local ScreenPos = Vector2.new(WorldPoint.X, WorldPoint.Y)
                 local FOV_Distance = (Vector2.new(CenterX, CenterY) - ScreenPos).Magnitude
@@ -491,13 +469,13 @@ local function FindTarget()
                 -- Se estiver dentro do FOV E for mais perto que o alvo atual (PRIORIDADE)
                 if FOV_Distance <= FovRadius and Distance < BestDistance then
                     BestDistance = Distance
-                    BestTargetPart = TargetPart
+                    BestTarget = Head
                 end
             end
         end
     end
     
-    return BestTargetPart
+    return BestTarget
 end
 
 -- Vira a câmera de forma suave para o alvo
@@ -506,10 +484,14 @@ local function SmoothLookAt(TargetPosition)
     -- Fator de Lerp de Rotação (Smooth): 1.0 (snappy) quando 0.0, 0.1 (smooth) quando 1.0
     local RotationLerpFactor = 0.1 + (0.9 * (1.0 - SmoothingValue))
     
+    -- Se a câmera não estiver válida, interrompe
+    if not Camera then return end 
+    
     local CurrentCFrame = Camera.CFrame
     
     -- Se há um alvo, miramos nele.
     if TargetPosition then
+        -- CRUCIAL: O script de câmera nativo lida com a POSIÇÃO, nós apenas injetamos a ROTAÇÃO.
         local TargetCFrame = CFrame.new(CurrentCFrame.Position, TargetPosition)
         
         -- Aplica o smoothing SÓ na rotação (Lerp)
@@ -522,13 +504,22 @@ local function StartAimbotThread()
     AimbotThread = spawn(function()
         -- CRÍTICO: O loop continua enquanto o toggle principal estiver ativado
         while AimbotActive do
-            -- Verifica a FLAG INTERNA (IsAimbotKeyHeld) para garantir que a tecla está SEGURADA
-            if IsAimbotKeyHeld then
+            -- === CORREÇÃO CRÍTICA PARA O BUG DE RESPawn/CAMERA ===
+            -- Re-adquire as referências mais recentes em cada frame.
+            -- Isso garante que, mesmo que a câmera seja trocada ou resetada, 
+            -- seu script pega a referência correta na próxima iteração.
+            LocalPlayer = Players.LocalPlayer
+            Camera = game:GetService("Workspace").CurrentCamera
+            
+            -- Checa se todas as referências críticas estão válidas antes de prosseguir
+            if LocalPlayer and LocalPlayer.Character and Camera and IsAimbotKeyHeld then
                 local Target = FindTarget()
                 -- Chamada para a nova função que trata de mirar.
                 SmoothLookAt(Target and Target.Position) 
             end
-            RunService.Heartbeat:Wait() -- CORREÇÃO: Usa Heartbeat para execução de baixa latência (próxima a 0.001)
+            
+            -- CORREÇÃO: Usa Heartbeat para execução de baixa latência (próxima a 0.001)
+            RunService.Heartbeat:Wait() 
         end
     end)
 end
@@ -545,6 +536,7 @@ AimbotSection:AddToggle({
         if Value then
             StartAimbotThread() -- Inicia o loop se ativado
         end
+        -- O loop para automaticamente quando AimbotActive se torna false
     end 
 })
 
@@ -561,19 +553,7 @@ AimbotSection:AddBind({
     end 
 })
 
--- 3. Dropdown para Parte Alvo (NOVA FUNÇÃO PARA R6/R15)
-AimbotSection:AddDropdown({
-    Name = "Parte Alvo (R6/R15)",
-    Default = "Head", -- Valor inicial
-    Options = {"Head", "Torso (R6/R15)", "HumanoidRootPart"},
-    Save = true,
-    Flag = "Aimbot_ParteAlvo",
-    Callback = function(Value)
-        print("Parte Alvo selecionada: " .. Value)
-    end
-})
-
--- 4. Checkbox Desenhar FOV
+-- 3. Checkbox Desenhar FOV
 AimbotSection:AddToggle({
     Name = "Desenhar FOV",
     Default = false, -- Inicia desligado
@@ -584,7 +564,7 @@ AimbotSection:AddToggle({
     end 
 })
 
--- 5. Slider Tamanho do FOV
+-- 4. Slider Tamanho do FOV
 AimbotSection:AddSlider({
     Name = "Tamanho do FOV (Pixels)",
     Min = 50,
@@ -600,7 +580,7 @@ AimbotSection:AddSlider({
     end 
 })
 
--- 6. Slider Smoothing (0 a 1)
+-- 5. Slider Smoothing (0 a 1)
 AimbotSection:AddSlider({
     Name = "Smoothing (Força do Puxão)",
     Min = 0.0,
@@ -616,7 +596,7 @@ AimbotSection:AddSlider({
     end 
 })
 
--- 7. Slider Distância Máxima
+-- 6. Slider Distância Máxima
 AimbotSection:AddSlider({
     Name = "Distância Máxima (Metros)",
     Min = 10,
@@ -632,7 +612,7 @@ AimbotSection:AddSlider({
     end 
 })
 
--- 8. Checkbox Team Check
+-- 7. Checkbox Team Check
 AimbotSection:AddToggle({
     Name = "Ignorar Time (Team Check)",
     Default = false, -- Inicia desligado
@@ -643,7 +623,7 @@ AimbotSection:AddToggle({
     end 
 })
 
--- 9. Colorpicker Cor do FOV
+-- 8. Colorpicker Cor do FOV
 AimbotSection:AddColorpicker({
     Name = "Cor do FOV",
     Default = Color3.new(1, 1, 1),
@@ -673,9 +653,9 @@ end
 
 InitFovCircle() -- Cria o objeto de desenho ao iniciar.
 
--- Main Loop (RenderStepped) para Desenho do FOV (apenas visual, não interfere na lógica do aim)
+-- Main Loop (RenderStepped) para Desenho do FOV (apenas visual)
 RunService.RenderStepped:Connect(function()
-    -- Atualiza as variáveis LocalPlayer e Camera
+    -- É crucial atualizar as variáveis aqui também para o desenho do FOV
     LocalPlayer = Players.LocalPlayer
     Camera = game:GetService("Workspace").CurrentCamera
 
@@ -2554,4 +2534,3 @@ end
 
 -- Atualizar a criação do FOV Circle para usar a variável de cor
 fovCircle.Color = fovColor
-
